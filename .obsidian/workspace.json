@@ -79,7 +79,8 @@
       }
     ],
     "direction": "horizontal",
-    "width": 300
+    "width": 300,
+    "collapsed": true
   },
   "right": {
     "id": "ee4cccefda5c840f",
@@ -183,6 +184,8 @@
   },
   "active": "64986f2a14f51851",
   "lastOpenFiles": [
+    "Untitled 1",
+    "Untitled",
     "target/maven-status/maven-compiler-plugin/compile/default-compile/createdFiles.lst",
     "target/maven-status/maven-compiler-plugin/compile/default-compile/inputFiles.lst",
     "target/maven-status/maven-compiler-plugin/compile/default-compile",
@@ -192,8 +195,6 @@
     "target/generated-sources/annotations",
     "target/generated-sources",
     "target/classes/com/streetfood/util/Database.class",
-    "target/classes/com/streetfood/util",
-    "target/classes/com/streetfood/ui/AppFrame.class",
     "docs/Inventory Management.md"
   ]
 }

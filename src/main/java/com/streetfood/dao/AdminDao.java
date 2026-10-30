@@ -1,6 +1,52 @@
 package com.streetfood.dao;
-import com.streetfood.util.Database; import org.mindrot.jbcrypt.BCrypt; import java.sql.*;
+
+import com.streetfood.util.Database;
+import org.mindrot.jbcrypt.BCrypt;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+
 public class AdminDao {
- public boolean authenticate(String username,String password){String q="SELECT password_hash FROM admins WHERE username=?";try(Connection c=Database.connection();PreparedStatement s=c.prepareStatement(q)){s.setString(1,username);try(ResultSet r=s.executeQuery()){return r.next()&&BCrypt.checkpw(password,r.getString(1));}}catch(SQLException e){throw new RuntimeException(e);}}
- public void changePassword(String username,String current,String next){if(!authenticate(username,current))throw new IllegalArgumentException("Current password is incorrect.");try(Connection c=Database.connection();PreparedStatement s=c.prepareStatement("UPDATE admins SET password_hash=? WHERE username=?")){s.setString(1,BCrypt.hashpw(next,BCrypt.gensalt(12)));s.setString(2,username);s.executeUpdate();}catch(SQLException e){throw new RuntimeException(e);}}
+
+    public boolean authenticate(String username, String password) {
+        if (username == null || username.isBlank() || password == null || password.isBlank()) {
+            return false;
+        }
+        String sql = "SELECT password_hash FROM admins WHERE username = ?";
+        try (Connection c = Database.connection();
+             PreparedStatement s = c.prepareStatement(sql)) {
+            s.setString(1, username.trim());
+            try (ResultSet rs = s.executeQuery()) {
+                if (rs.next()) {
+                    String hash = rs.getString("password_hash");
+                    return BCrypt.checkpw(password, hash);
+                }
+                return false;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Database error during authentication: " + e.getMessage(), e);
+        }
+    }
+
+    public void changePassword(String username, String currentPassword, String newPassword) {
+        if (!authenticate(username, currentPassword)) {
+            throw new IllegalArgumentException("Current password is incorrect.");
+        }
+        if (newPassword == null || newPassword.length() < 8) {
+            throw new IllegalArgumentException("New password must be at least 8 characters long.");
+        }
+
+        String sql = "UPDATE admins SET password_hash = ? WHERE username = ?";
+        try (Connection c = Database.connection();
+             PreparedStatement s = c.prepareStatement(sql)) {
+            String newHash = BCrypt.hashpw(newPassword, BCrypt.gensalt(12));
+            s.setString(1, newHash);
+            s.setString(2, username);
+            s.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Error updating password: " + e.getMessage(), e);
+        }
+    }
 }

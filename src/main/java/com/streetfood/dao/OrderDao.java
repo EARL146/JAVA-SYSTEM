@@ -1,12 +1,283 @@
 package com.streetfood.dao;
-import com.streetfood.model.*; import com.streetfood.util.Database; import java.sql.*; import java.math.*; import java.time.*; import java.util.*;
+
+import com.streetfood.exception.ValidationException;
+import com.streetfood.model.CartItem;
+import com.streetfood.model.Order;
+import com.streetfood.model.OrderItem;
+import com.streetfood.model.OrderStatus;
+import com.streetfood.model.Product;
+import com.streetfood.util.Database;
+
+import java.math.BigDecimal;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
 public class OrderDao {
- public long checkout(String student,String identifier,List<CartItem> cart){try(Connection c=Database.connection()){c.setAutoCommit(false);try{BigDecimal total=BigDecimal.ZERO;List<Product> fresh=new ArrayList<>();for(CartItem item:cart){Product p=new CatalogDao().product(item.product.id(),c);if(p==null||!p.available()||item.quantity()>p.stockQuantity())throw new IllegalArgumentException("Insufficient stock for "+item.product.name());fresh.add(p);total=total.add(p.price().multiply(BigDecimal.valueOf(item.quantity())));}long orderId;try(PreparedStatement s=c.prepareStatement("INSERT INTO orders(student_name,student_identifier,total_amount) VALUES(?,?,?)",Statement.RETURN_GENERATED_KEYS)){s.setString(1,student);s.setString(2,identifier);s.setBigDecimal(3,total);s.executeUpdate();try(ResultSet k=s.getGeneratedKeys()){k.next();orderId=k.getLong(1);}}for(int i=0;i<cart.size();i++){CartItem ci=cart.get(i);Product p=fresh.get(i);try(PreparedStatement it=c.prepareStatement("INSERT INTO order_items(order_id,product_id,product_name,quantity,price,subtotal) VALUES(?,?,?,?,?,?)");PreparedStatement stock=c.prepareStatement("UPDATE products SET stock_quantity=stock_quantity-? WHERE id=?")){it.setLong(1,orderId);it.setLong(2,p.id());it.setString(3,p.name());it.setInt(4,ci.quantity());it.setBigDecimal(5,p.price());it.setBigDecimal(6,p.price().multiply(BigDecimal.valueOf(ci.quantity())));it.executeUpdate();stock.setInt(1,ci.quantity());stock.setLong(2,p.id());stock.executeUpdate();notifyStock(c,p,ci.quantity());}}notify(c,"NEW_ORDER","New Order #"+orderId,"New order from "+student+" totaling ₱"+total,null,orderId);c.commit();return orderId;}catch(Exception e){c.rollback();throw e;}finally{c.setAutoCommit(true);}}catch(SQLException e){throw new RuntimeException(e);}}
- private void notifyStock(Connection c,Product p,int ordered)throws SQLException{int after=p.stockQuantity()-ordered;if(after==0)notifyOnce(c,"OUT_OF_STOCK","Out of Stock: "+p.name(),p.name()+" is currently out of stock.",p.id());else if(after<=p.lowStockThreshold())notifyOnce(c,"LOW_STOCK","Low Stock: "+p.name(),p.name()+" stock is now "+after+". Please restock this product.",p.id());}
- private void notifyOnce(Connection c,String type,String title,String message,long pid)throws SQLException{try(PreparedStatement q=c.prepareStatement("SELECT id FROM notifications WHERE type=? AND related_product_id=? AND created_at > DATE_SUB(NOW(),INTERVAL 1 DAY) LIMIT 1")){q.setString(1,type);q.setLong(2,pid);try(ResultSet r=q.executeQuery()){if(r.next())return;}}notify(c,type,title,message,pid,null);}
- private void notify(Connection c,String type,String title,String message,Long pid,Long oid)throws SQLException{try(PreparedStatement s=c.prepareStatement("INSERT INTO notifications(type,title,message,related_product_id,related_order_id) VALUES(?,?,?,?,?)")){s.setString(1,type);s.setString(2,title);s.setString(3,message);if(pid==null)s.setNull(4,Types.BIGINT);else s.setLong(4,pid);if(oid==null)s.setNull(5,Types.BIGINT);else s.setLong(5,oid);s.executeUpdate();}}
- public List<Order> orders(String studentId){String q="SELECT * FROM orders"+(studentId==null?"":" WHERE student_identifier=?")+" ORDER BY created_at DESC";List<Order>r=new ArrayList<>();try(Connection c=Database.connection();PreparedStatement s=c.prepareStatement(q)){if(studentId!=null)s.setString(1,studentId);try(ResultSet x=s.executeQuery()){while(x.next())r.add(order(x));}}catch(SQLException e){throw new RuntimeException(e);}return r;}
- public List<OrderItem> items(long orderId){List<OrderItem>r=new ArrayList<>();try(Connection c=Database.connection();PreparedStatement s=c.prepareStatement("SELECT * FROM order_items WHERE order_id=?")){s.setLong(1,orderId);try(ResultSet x=s.executeQuery()){while(x.next())r.add(new OrderItem(x.getLong("product_id"),x.getString("product_name"),x.getInt("quantity"),x.getBigDecimal("price"),x.getBigDecimal("subtotal")));}}catch(SQLException e){throw new RuntimeException(e);}return r;}
- private Order order(ResultSet x)throws SQLException{return new Order(x.getLong("id"),x.getString("student_name"),x.getString("student_identifier"),x.getBigDecimal("total_amount"),OrderStatus.valueOf(x.getString("order_status")),x.getTimestamp("created_at").toLocalDateTime());}
- public void updateStatus(long id,OrderStatus next){try(Connection c=Database.connection()){c.setAutoCommit(false);try{Order old;try(PreparedStatement s=c.prepareStatement("SELECT * FROM orders WHERE id=? FOR UPDATE")){s.setLong(1,id);try(ResultSet r=s.executeQuery()){if(!r.next())throw new IllegalArgumentException("Order not found");old=order(r);}}if(old.status()==next)return;if(next==OrderStatus.CANCELLED&&!old.status().equals(OrderStatus.CANCELLED)){try(PreparedStatement items=c.prepareStatement("SELECT product_id,quantity FROM order_items WHERE order_id=?");PreparedStatement restore=c.prepareStatement("UPDATE products SET stock_quantity=stock_quantity+? WHERE id=?")){items.setLong(1,id);try(ResultSet r=items.executeQuery()){while(r.next()){restore.setInt(1,r.getInt(2));restore.setLong(2,r.getLong(1));restore.addBatch();}}restore.executeBatch();}try(PreparedStatement s=c.prepareStatement("UPDATE orders SET stock_restored=true WHERE id=?")){s.setLong(1,id);s.executeUpdate();}}try(PreparedStatement s=c.prepareStatement("UPDATE orders SET order_status=? WHERE id=?")){s.setString(1,next.name());s.setLong(2,id);s.executeUpdate();}notify(c,"ORDER_STATUS","Order #"+id+" is "+next.label(),"Order for "+old.studentName()+" changed to "+next.label()+".",null,id);c.commit();}catch(Exception e){c.rollback();throw e;}finally{c.setAutoCommit(true);}}catch(SQLException e){throw new RuntimeException(e);}}
+
+    public long checkout(String studentName, String studentIdentifier, List<CartItem> cart) {
+        if (cart == null || cart.isEmpty()) {
+            throw new ValidationException("Cart is empty. Please add items before checkout.");
+        }
+
+        try (Connection c = Database.connection()) {
+            c.setAutoCommit(false);
+            try {
+                BigDecimal total = BigDecimal.ZERO;
+                List<Product> freshProducts = new ArrayList<>();
+                StringBuilder summaryBuilder = new StringBuilder();
+
+                // Verify availability and calculate total
+                for (int idx = 0; idx < cart.size(); idx++) {
+                    CartItem item = cart.get(idx);
+                    Product p = new CatalogDao().product(item.product.id(), c);
+                    if (p == null || !p.available()) {
+                        throw new ValidationException("Product '" + item.product.name() + "' is no longer available.");
+                    }
+                    if (item.quantity() > p.stockQuantity()) {
+                        throw new ValidationException("Only " + p.stockQuantity() + " units available for '" + p.name() + "'.");
+                    }
+                    freshProducts.add(p);
+                    total = total.add(p.price().multiply(BigDecimal.valueOf(item.quantity())));
+
+                    summaryBuilder.append(p.name()).append(" x").append(item.quantity());
+                    if (idx < cart.size() - 1) {
+                        summaryBuilder.append(", ");
+                    }
+                }
+                String itemsSummary = summaryBuilder.toString();
+
+                // Create Order record with items_summary directly in orders table
+                long orderId;
+                String orderSql = "INSERT INTO orders(student_name, student_identifier, items_summary, total_amount, order_status) VALUES(?,?,?,?, 'PENDING')";
+                try (PreparedStatement s = c.prepareStatement(orderSql, Statement.RETURN_GENERATED_KEYS)) {
+                    s.setString(1, studentName);
+                    s.setString(2, studentIdentifier);
+                    s.setString(3, itemsSummary);
+                    s.setBigDecimal(4, total);
+                    s.executeUpdate();
+                    try (ResultSet k = s.getGeneratedKeys()) {
+                        if (!k.next()) {
+                            throw new SQLException("Failed to retrieve generated order ID.");
+                        }
+                        orderId = k.getLong(1);
+                    }
+                }
+
+                // Insert Items & Atomic Stock Reduction
+                String itemSql = "INSERT INTO order_items(order_id, product_id, product_name, quantity, price, subtotal) VALUES(?,?,?,?,?,?)";
+                String stockSql = "UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ? AND stock_quantity >= ?";
+
+                for (int i = 0; i < cart.size(); i++) {
+                    CartItem ci = cart.get(i);
+                    Product p = freshProducts.get(i);
+                    BigDecimal itemSubtotal = p.price().multiply(BigDecimal.valueOf(ci.quantity()));
+
+                    try (PreparedStatement itStmt = c.prepareStatement(itemSql);
+                         PreparedStatement stockStmt = c.prepareStatement(stockSql)) {
+
+                        itStmt.setLong(1, orderId);
+                        itStmt.setLong(2, p.id());
+                        itStmt.setString(3, p.name());
+                        itStmt.setInt(4, ci.quantity());
+                        itStmt.setBigDecimal(5, p.price());
+                        itStmt.setBigDecimal(6, itemSubtotal);
+                        itStmt.executeUpdate();
+
+                        // Atomic stock decrement
+                        stockStmt.setInt(1, ci.quantity());
+                        stockStmt.setLong(2, p.id());
+                        stockStmt.setInt(3, ci.quantity());
+                        int updated = stockStmt.executeUpdate();
+                        if (updated == 0) {
+                            throw new ValidationException("Stock ran out for '" + p.name() + "' while placing the order.");
+                        }
+
+                        notifyStock(c, p, ci.quantity());
+                    }
+                }
+
+                // Clear persistent student cart from database upon successful order
+                try (PreparedStatement clearCartStmt = c.prepareStatement("DELETE FROM student_cart WHERE student_identifier=?")) {
+                    clearCartStmt.setString(1, studentIdentifier);
+                    clearCartStmt.executeUpdate();
+                }
+
+                // Send New Order Notification to Admin
+                notify(c, "NEW_ORDER", "New Order #" + orderId,
+                        "Order placed by " + studentName + " (" + studentIdentifier + ") totaling ₱" + total,
+                        null, orderId);
+
+                c.commit();
+                return orderId;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Database error during checkout: " + e.getMessage(), e);
+        }
+    }
+
+    private void notifyStock(Connection c, Product p, int orderedQuantity) throws SQLException {
+        int remaining = p.stockQuantity() - orderedQuantity;
+        if (remaining == 0) {
+            notifyOnce(c, "OUT_OF_STOCK", "Out of Stock: " + p.name(),
+                    p.name() + " has reached 0 units and is now marked out of stock.", p.id());
+        } else if (remaining <= p.lowStockThreshold()) {
+            notifyOnce(c, "LOW_STOCK", "Low Stock Alert: " + p.name(),
+                    p.name() + " is down to " + remaining + " units (threshold: " + p.lowStockThreshold() + "). Restock soon.", p.id());
+        }
+    }
+
+    private void notifyOnce(Connection c, String type, String title, String message, long productId) throws SQLException {
+        String checkSql = "SELECT id FROM notifications WHERE type=? AND related_product_id=? AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY) LIMIT 1";
+        try (PreparedStatement q = c.prepareStatement(checkSql)) {
+            q.setString(1, type);
+            q.setLong(2, productId);
+            try (ResultSet r = q.executeQuery()) {
+                if (r.next()) {
+                    return; // Already notified within the past 24 hours
+                }
+            }
+        }
+        notify(c, type, title, message, productId, null);
+    }
+
+    private void notify(Connection c, String type, String title, String message, Long productId, Long orderId) throws SQLException {
+        String sql = "INSERT INTO notifications(type, title, message, related_product_id, related_order_id) VALUES(?,?,?,?,?)";
+        try (PreparedStatement s = c.prepareStatement(sql)) {
+            s.setString(1, type);
+            s.setString(2, title);
+            s.setString(3, message);
+            if (productId == null) s.setNull(4, Types.BIGINT); else s.setLong(4, productId);
+            if (orderId == null) s.setNull(5, Types.BIGINT); else s.setLong(5, orderId);
+            s.executeUpdate();
+        }
+    }
+
+    public List<Order> orders(String studentId) {
+        String sql = "SELECT * FROM orders" +
+                     (studentId != null && !studentId.isBlank() ? " WHERE student_identifier=? " : " ") +
+                     "ORDER BY created_at DESC";
+        List<Order> list = new ArrayList<>();
+        try (Connection c = Database.connection();
+             PreparedStatement s = c.prepareStatement(sql)) {
+            if (studentId != null && !studentId.isBlank()) {
+                s.setString(1, studentId.trim());
+            }
+            try (ResultSet rs = s.executeQuery()) {
+                while (rs.next()) {
+                    list.add(mapOrder(rs));
+                }
+            }
+            return list;
+        } catch (SQLException e) {
+            throw new RuntimeException("Error fetching orders: " + e.getMessage(), e);
+        }
+    }
+
+    public List<OrderItem> items(long orderId) {
+        String sql = "SELECT * FROM order_items WHERE order_id = ?";
+        List<OrderItem> list = new ArrayList<>();
+        try (Connection c = Database.connection();
+             PreparedStatement s = c.prepareStatement(sql)) {
+            s.setLong(1, orderId);
+            try (ResultSet rs = s.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new OrderItem(
+                            rs.getLong("product_id"),
+                            rs.getString("product_name"),
+                            rs.getInt("quantity"),
+                            rs.getBigDecimal("price"),
+                            rs.getBigDecimal("subtotal")
+                    ));
+                }
+            }
+            return list;
+        } catch (SQLException e) {
+            throw new RuntimeException("Error fetching order items: " + e.getMessage(), e);
+        }
+    }
+
+    private Order mapOrder(ResultSet rs) throws SQLException {
+        return new Order(
+                rs.getLong("id"),
+                rs.getString("student_name"),
+                rs.getString("student_identifier"),
+                rs.getString("items_summary"),
+                rs.getBigDecimal("total_amount"),
+                OrderStatus.valueOf(rs.getString("order_status")),
+                rs.getTimestamp("created_at").toLocalDateTime()
+        );
+    }
+
+    public void updateStatus(long orderId, OrderStatus nextStatus) {
+        try (Connection c = Database.connection()) {
+            c.setAutoCommit(false);
+            try {
+                Order oldOrder;
+                String lockSql = "SELECT * FROM orders WHERE id=? FOR UPDATE";
+                try (PreparedStatement s = c.prepareStatement(lockSql)) {
+                    s.setLong(1, orderId);
+                    try (ResultSet r = s.executeQuery()) {
+                        if (!r.next()) {
+                            throw new ValidationException("Order #" + orderId + " not found.");
+                        }
+                        oldOrder = mapOrder(r);
+                    }
+                }
+
+                if (oldOrder.status() == nextStatus) {
+                    return;
+                }
+
+                // If cancelling, restore inventory if not restored yet
+                if (nextStatus == OrderStatus.CANCELLED && oldOrder.status() != OrderStatus.CANCELLED) {
+                    String selectItemsSql = "SELECT product_id, quantity FROM order_items WHERE order_id=?";
+                    String restoreSql = "UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?";
+
+                    try (PreparedStatement itemsStmt = c.prepareStatement(selectItemsSql);
+                         PreparedStatement restoreStmt = c.prepareStatement(restoreSql)) {
+                        itemsStmt.setLong(1, orderId);
+                        try (ResultSet r = itemsStmt.executeQuery()) {
+                            while (r.next()) {
+                                restoreStmt.setInt(1, r.getInt("quantity"));
+                                restoreStmt.setLong(2, r.getLong("product_id"));
+                                restoreStmt.addBatch();
+                            }
+                        }
+                        restoreStmt.executeBatch();
+                    }
+
+                    try (PreparedStatement s = c.prepareStatement("UPDATE orders SET stock_restored=TRUE WHERE id=?")) {
+                        s.setLong(1, orderId);
+                        s.executeUpdate();
+                    }
+                }
+
+                // Update status
+                try (PreparedStatement s = c.prepareStatement("UPDATE orders SET order_status=? WHERE id=?")) {
+                    s.setString(1, nextStatus.name());
+                    s.setLong(2, orderId);
+                    s.executeUpdate();
+                }
+
+                notify(c, "ORDER_STATUS", "Order #" + orderId + " " + nextStatus.label(),
+                        "Order for " + oldOrder.studentName() + " has been changed to " + nextStatus.label() + ".",
+                        null, orderId);
+
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Error updating order status: " + e.getMessage(), e);
+        }
+    }
 }
