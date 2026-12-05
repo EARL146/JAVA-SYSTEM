@@ -1,4 +1,5 @@
 # StreetFood Ordering & Inventory Management System
+This project is open-source and free to use under the MIT License.
 
 A production-grade Java 21 desktop application built with **FlatLaf Modern Swing**, **JDBC**, **MySQL 8+**, and **Maven**.
 
